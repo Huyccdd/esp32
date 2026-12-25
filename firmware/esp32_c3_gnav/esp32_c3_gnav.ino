@@ -1,3 +1,52 @@
+/*
+ * =====================================================================
+ *  ESP32-C3 G-Nav BLE + Mochi (30 bieu cam)
+ *  Phan cung: ESP32-C3 Super Mini + LCD 1.54" ST7789 (240x240, SPI)
+ * =====================================================================
+ *  Tinh nang:
+ *   - Ket noi Bluetooth BLE chuan Nordic UART (khong can Wi-Fi / Hotspot)
+ *   - HUD dan duong chia doi kieu G-Navigation (mui ten, khoang cach,
+ *     ten duong, thanh tien do, Mini-Map Toi/Sang, bien toc do, camera)
+ *   - Man hinh cho Mochi day du 30 bieu cam, 9 che do mau mat, tu doi
+ *     cam xuc moi 8 giay va phan ung Vui/Buon khi noi/ngat BLE
+ *   - Luu cau hinh vao Flash (Preferences, namespace "gnavble")
+ *
+ *  So do chan noi:
+ *   - SCL (SCLK) : GPIO 4
+ *   - SDA (MOSI) : GPIO 6
+ *   - CS         : GPIO 7   (doi thanh -1 neu man 7 chan khong co CS)
+ *   - DC         : GPIO 3
+ *   - RES (RST)  : GPIO 10
+ *   - Nut BOOT   : GPIO 9
+ *
+ *  Thu vien Arduino IDE can cai:
+ *   - Adafruit GFX Library
+ *   - Adafruit ST7789 and ST7735 Library
+ *
+ *  Cau hinh nap Arduino IDE:
+ *   - Board    : ESP32C3 Dev Module
+ *   - Partition: Default 4MB with spiffs (1.2MB APP) - nap vua khong tran
+ *   - USB CDC On Boot: Enabled (neu muon xem Serial Monitor)
+ *
+ *  Lenh BLE Nordic UART (ket thuc bang '\n'):
+ *   - N|<dir 0..7>|<dist>|<road_ascii>|<spd>|<lim>|<eta>|<dur>|<cam 0/1>
+ *       Cap nhat HUD chi duong
+ *   - S        : Dung dan duong, quay ve man hinh cho Mochi
+ *   - T|1 / T|0: Doi nen Mini-Map Toi (1) / Sang (0)
+ *   - M|<0..29>: Chon bieu cam Mochi (tat tu doi)
+ *   - M|A      : Bat tu dong doi bieu cam Mochi
+ *   - C|<0..8> : Doi mau mat Mochi (0 = tu dong theo cam xuc)
+ *
+ *  Nut BOOT (GPIO 9):
+ *   - Bam 1 lan : Xoay man hinh (luu Flash)
+ *   - Bam 2 lan : Doi nen Mini-Map Toi / Sang (luu Flash)
+ *   - Bam 3 lan : Bieu cam Mochi ke tiep (tat tu doi)
+ *   - Bam 4 lan : Bat / Tat tu dong doi bieu cam Mochi
+ *   - Bam 5+ lan: Mau mat Mochi ke tiep (0..8)
+ *   - Nhan giu 0.7s: Bat / Tat che do Demo HUD (6 buoc mau)
+ * =====================================================================
+ */
+
 #include <SPI.h>
 #include <Preferences.h>
 #include <Adafruit_GFX.h>
@@ -13,7 +62,7 @@
 #define TFT_CS   7   // Doi thanh -1 neu man loai 7 chan khong co CS
 #define TFT_DC   3
 #define TFT_RST  10
-#define BTN_MAIN 9   // Nut BOOT: 1x Xoay man hinh | 2x Doi nen Toi/Sang | Giu 0.7s Demo HUD
+#define BTN_MAIN 9   // Nut BOOT: 1x Xoay | 2x Toi/Sang | 3x Mochi+ | 4x Auto | 5x Mau | Giu 0.7s Demo
 
 // --- UUID NORDIC UART BLE (KHOP VOI APP FLUTTER & WEB BLE) ---
 #define BLE_NAME     "ESP32_LCD"
@@ -39,10 +88,17 @@ GFXcanvas16* eyeBuf = nullptr;
 #define C_TEXT    0xDEFB
 #define C_WHITE   0xFFFF
 #define C_CYAN    0x07FF
+#define C_DCYAN   0x04D5
+#define C_BLUE    0x3C9F
+#define C_DBLUE   0x03DF
 #define C_RED     0xF800
+#define C_PINK    0xF8B2
+#define C_HOTPINK 0xF813
 #define C_YEL     0xFFE0
+#define C_GOLD    0xFEA0
 #define C_ORG     0xFD20
 #define C_GRN     0x07E0
+#define C_PURP    0xB81F
 #define C_GRAY    0x8410
 
 #define M_DK_BG   0x18E5
@@ -87,6 +143,13 @@ bool prevMapDark  = true;
 uint8_t rotIdx    = 0;
 
 // Mochi & Demo
+const uint8_t MOCHI_COUNT = 30;
+uint8_t mochiExpr = 0;
+uint8_t lastRenderedExpr = 255;
+uint8_t mochiColorIdx = 0; // 0 = tu dong theo cam xuc
+bool mochiAuto = true;
+unsigned long lastSwitchMs = 0;
+const unsigned long MOCHI_AUTO_MS = 8000;
 uint16_t mochiFrame = 0;
 unsigned long lastMochiMs = 0;
 bool mochiNeedClear = true;
@@ -142,6 +205,9 @@ void loadCfg() {
   if (prefs.begin("gnavble", true)) {
     rotIdx = prefs.getUChar("rot", 0) % 4;
     mapDarkTheme = prefs.getBool("dark", true);
+    mochiExpr = prefs.getUChar("mexpr", 0) % MOCHI_COUNT;
+    mochiColorIdx = prefs.getUChar("mcol", 0) % 9;
+    mochiAuto = prefs.getBool("mauto", true);
     prefs.end();
   }
 }
@@ -150,6 +216,9 @@ void saveCfg() {
   if (prefs.begin("gnavble", false)) {
     prefs.putUChar("rot", rotIdx);
     prefs.putBool("dark", mapDarkTheme);
+    prefs.putUChar("mexpr", mochiExpr);
+    prefs.putUChar("mcol", mochiColorIdx);
+    prefs.putBool("mauto", mochiAuto);
     prefs.end();
   }
 }
@@ -460,6 +529,471 @@ void drawNavHud() {
   navForceFull = false; prevMapDark = mapDarkTheme; navPrev = navCur;
 }
 
+// ==================== ENGINE MOCHI (30 BIEU CAM) ====================
+void drawHeart(Adafruit_GFX& g, int x, int y, int r, uint16_t col) {
+  g.fillCircle(x - r / 2, y - r / 3, r / 2 + 1, col);
+  g.fillCircle(x + r / 2, y - r / 3, r / 2 + 1, col);
+  g.fillTriangle(x - r - 1, y - r / 6, x + r + 1, y - r / 6, x, y + r + r / 3, col);
+}
+
+void drawStar(Adafruit_GFX& g, int x, int y, int r, uint16_t col) {
+  int w = r / 3;
+  g.fillTriangle(x, y - r, x - w, y, x + w, y, col);
+  g.fillTriangle(x, y + r, x - w, y, x + w, y, col);
+  g.fillTriangle(x - r, y, x, y - w, x, y + w, col);
+  g.fillTriangle(x + r, y, x, y - w, x, y + w, col);
+}
+
+void drawBolt(Adafruit_GFX& g, int x, int y, int s, uint16_t col) {
+  g.fillTriangle(x + s / 3, y - s, x - s / 2, y + s / 5, x + s / 6, y + s / 5, col);
+  g.fillTriangle(x - s / 3, y + s, x + s / 2, y - s / 5, x - s / 6, y - s / 5, col);
+}
+
+void drawArchUp(GFXcanvas16& g, int cx, int cy, int r, int t, uint16_t col) {
+  g.fillCircle(cx, cy + 12, r, col);
+  g.fillCircle(cx, cy + 12 + t, r - 4, C_BG);
+  g.fillRect(0, cy + 14, EW, EH - (cy + 14), C_BG);
+}
+
+void drawArchDown(GFXcanvas16& g, int cx, int cy, int r, int t, uint16_t col) {
+  g.fillCircle(cx, cy - 12, r, col);
+  g.fillCircle(cx, cy - 12 - t, r - 4, C_BG);
+  g.fillRect(0, 0, EW, cy - 14, C_BG);
+}
+
+uint16_t mochiBaseColor(uint8_t e) {
+  switch (mochiColorIdx) {
+    case 1: return C_CYAN;
+    case 2: return C_WHITE;
+    case 3: return C_PINK;
+    case 4: return C_YEL;
+    case 5: return C_RED;
+    case 6: return C_GRN;
+    case 7: return C_PURP;
+    case 8: return C_ORG;
+    default: break;
+  }
+  switch (e) {
+    case 1: case 2: case 14: case 28: return C_YEL;
+    case 3: case 4: case 21:          return C_HOTPINK;
+    case 5: case 6: case 23:          return C_RED;
+    case 7: case 8: case 26:          return C_BLUE;
+    case 10:                          return C_DCYAN;
+    case 12: case 29:                 return C_WHITE;
+    case 15:                          return C_ORG;
+    case 16: case 18: case 19:        return C_GRN;
+    case 20:                          return C_GOLD;
+    case 22:                          return C_GRAY;
+    case 25:                          return C_PURP;
+    default:                          return C_CYAN;
+  }
+}
+
+void drawOneEye(int side, uint8_t e, uint16_t col, uint16_t f, int gx, int gy, int bh) {
+  GFXcanvas16& g = *eyeBuf;
+  g.fillScreen(C_BG);
+  int cx = 48 + gx;
+  int cy = 52 + gy;
+  int h = 76;
+  int r = 20;
+  int s = (side == 0) ? -1 : 1;
+  int bounce = (f % 4 < 2) ? -3 : 3;
+  int sh = (f % 2 == 0) ? -2 : 2;
+  int bH = (76 * (100 - bh)) / 100;
+  if (bH < 8) bH = 8;
+
+  switch (e) {
+    case 0: { // Binh thuong
+      int cr = min(20, bH / 2);
+      g.fillRoundRect(cx - 32, cy - bH / 2, 64, bH, cr, col);
+      break;
+    }
+    case 1: // Vui ve ^ ^
+      drawArchUp(g, cx, cy + bounce, 32, 13, col);
+      break;
+    case 2: // Cuoi tit > <
+      if (side == 0) {
+        drawThickLine(g, cx - 22, cy - 22 + bounce, cx + 18, cy + bounce, 10, col);
+        drawThickLine(g, cx - 22, cy + 22 + bounce, cx + 18, cy + bounce, 10, col);
+      } else {
+        drawThickLine(g, cx + 22, cy - 22 + bounce, cx - 18, cy + bounce, 10, col);
+        drawThickLine(g, cx + 22, cy + 22 + bounce, cx - 18, cy + bounce, 10, col);
+      }
+      break;
+    case 3: // Yeu thuong
+      drawHeart(g, cx, cy - 2, (f % 4 < 2) ? 23 : 19, col);
+      break;
+    case 4: // Hon gio
+      if (side == 0) {
+        drawThickLine(g, cx - 22, cy - 20, cx + 18, cy, 10, col);
+        drawThickLine(g, cx - 22, cy + 20, cx + 18, cy, 10, col);
+      } else {
+        drawHeart(g, cx, cy - 2, (f % 4 < 2) ? 24 : 20, col);
+      }
+      break;
+    case 5: // Tuc gian
+      g.fillRoundRect(cx - 32, cy - 30, 64, 62, 16, col);
+      if (side == 0) g.fillTriangle(cx + 34, cy - 32, cx - 24, cy - 32, cx + 34, cy + 12, C_BG);
+      else           g.fillTriangle(cx - 34, cy - 32, cx + 24, cy - 32, cx - 34, cy + 12, C_BG);
+      break;
+    case 6: // Cuong no
+      g.fillRoundRect(cx - 34 + sh, cy - 24, 68, 52, 12, col);
+      if (side == 0) g.fillTriangle(cx + 36 + sh, cy - 28, cx - 28 + sh, cy - 28, cx + 36 + sh, cy + 16, C_BG);
+      else           g.fillTriangle(cx - 36 + sh, cy - 28, cx + 28 + sh, cy - 28, cx - 36 + sh, cy + 16, C_BG);
+      break;
+    case 7: // Buon ba
+      g.fillRoundRect(cx - 32, cy - 26, 64, 64, 18, col);
+      if (side == 0) g.fillTriangle(cx - 34, cy - 28, cx + 24, cy - 28, cx - 34, cy + 14, C_BG);
+      else           g.fillTriangle(cx + 34, cy - 28, cx - 24, cy - 28, cx + 34, cy + 14, C_BG);
+      break;
+    case 8: // Khoc rong
+      if (side == 0) {
+        drawThickLine(g, cx + 20, cy - 18, cx - 18, cy, 9, col);
+        drawThickLine(g, cx + 20, cy + 18, cx - 18, cy, 9, col);
+      } else {
+        drawThickLine(g, cx - 20, cy - 18, cx + 18, cy, 9, col);
+        drawThickLine(g, cx - 20, cy + 18, cx + 18, cy, 9, col);
+      }
+      break;
+    case 9: { // Buon ngu
+      int hh = 26 + ((f % 12 < 6) ? (f % 6) * 2 : (12 - (f % 12)) * 2);
+      g.fillRoundRect(cx - 32, cy + 18 - hh, 64, hh, 12, col);
+      g.fillRect(cx - 34, cy - 38, 68, 46 - hh / 2, C_BG);
+      break;
+    }
+    case 10: // Ngu say
+      drawArchDown(g, cx, cy + 8 + ((f % 8 < 4) ? 0 : 3), 30, 11, col);
+      break;
+    case 11: // Nhay mat
+      if (side == 0) {
+        drawThickLine(g, cx - 22, cy - 18, cx + 18, cy, 10, col);
+        drawThickLine(g, cx - 22, cy + 18, cx + 18, cy, 10, col);
+      } else {
+        int cr = min(20, bH / 2);
+        g.fillRoundRect(cx - 32, cy - bH / 2, 64, bH, cr, col);
+        if (bh < 40) g.fillCircle(cx + 10, cy - 14, 7, C_WHITE);
+      }
+      break;
+    case 12: // Ngac nhien
+      g.fillRoundRect(cx - 36, cy - 42, 72, 84, 26, col);
+      g.fillCircle(cx + sh / 2, cy, 14, C_BG);
+      break;
+    case 13: // So hai
+      g.fillRoundRect(cx - 26 + sh, cy - 30, 52, 60, 18, col);
+      g.fillCircle(cx + sh, cy + 2, 8, C_BG);
+      break;
+    case 14: // Nghi ngo
+      g.fillRoundRect(cx - 34, cy - 10, 68, 22, 8, col);
+      break;
+    case 15: // Boi roi
+      if (side == 0) {
+        g.fillRoundRect(cx - 34, cy - 36, 68, 72, 22, col);
+        g.fillCircle(cx, cy, 11, C_BG);
+      } else {
+        g.fillRoundRect(cx - 26, cy - 12, 52, 24, 9, col);
+      }
+      break;
+    case 16: // Chong mat
+      if (f % 4 < 2) {
+        drawThickLine(g, cx - 24, cy - 24, cx + 24, cy + 24, 10, col);
+        drawThickLine(g, cx + 24, cy - 24, cx - 24, cy + 24, 10, col);
+      } else {
+        drawThickLine(g, cx - 28, cy, cx + 28, cy, 10, col);
+        drawThickLine(g, cx, cy - 28, cx, cy + 28, 10, col);
+      }
+      break;
+    case 17: { // Ngau (kinh ram)
+      g.fillRoundRect(cx - 38, cy - 22, 76, 46, 12, col);
+      g.fillRoundRect(cx - 33, cy - 17, 66, 36, 8, C_DARK);
+      int sx = (f % 8) * 7 - 24;
+      if (sx > -24 && sx < 18) {
+        drawThickLine(g, cx + sx, cy + 12, cx + sx + 14, cy - 12, 4, C_WHITE);
+      }
+      break;
+    }
+    case 18: { // Nhac / Vibe
+      int mh = 22 + ((f * 19 + side * 23) % 48);
+      g.fillRoundRect(cx - 32, cy + 36 - mh, 64, mh, 14, col);
+      break;
+    }
+    case 19: // Me tien $
+      g.setTextSize(6);
+      g.setTextColor((f % 4 < 2) ? col : C_YEL);
+      g.setCursor(cx - 15, cy - 21);
+      g.print('$');
+      break;
+    case 20: // Long lanh
+      drawStar(g, cx, cy, (f % 4 < 2) ? 32 : 24, col);
+      g.fillCircle(cx - 22, cy - 22, (f % 4 < 2) ? 4 : 2, C_WHITE);
+      g.fillCircle(cx + 22, cy + 22, (f % 4 < 2) ? 2 : 4, C_WHITE);
+      break;
+    case 21: // Ngai ngung
+      g.fillRoundRect(cx - 28 - 4, cy - 14 + 10, 56, 44, 16, col);
+      g.fillCircle(cx - 14, cy + 6, 5, C_WHITE);
+      break;
+    case 22: // Met moi -_-
+      g.fillRoundRect(cx - 34, cy - 7, 68, 14, 6, col);
+      break;
+    case 23: // Race / Turbo
+      if (side == 0) {
+        g.fillTriangle(cx - 36, cy - 22, cx + 34, cy + 4, cx - 22, cy + 20, col);
+        g.fillTriangle(cx + 34, cy + 4, cx + 30, cy + 24, cx - 22, cy + 20, col);
+      } else {
+        g.fillTriangle(cx + 36, cy - 22, cx - 34, cy + 4, cx + 22, cy + 20, col);
+        g.fillTriangle(cx - 34, cy + 4, cx - 30, cy + 24, cx + 22, cy + 20, col);
+      }
+      break;
+    case 24: // Suy nghi
+      if (side == 0) g.fillRoundRect(cx - 24, cy - 36, 56, 56, 18, col);
+      else           g.fillRoundRect(cx - 24, cy - 26, 56, 36, 14, col);
+      break;
+    case 25: // Tinh nghich
+      g.fillRoundRect(cx - 32, cy - 14, 64, 42, 16, col);
+      if (side == 0) g.fillTriangle(cx + 34, cy - 16, cx - 24, cy - 16, cx + 34, cy + 8, C_BG);
+      else           g.fillTriangle(cx - 34, cy - 16, cx + 24, cy - 16, cx - 34, cy + 8, C_BG);
+      break;
+    case 26: // Lanh / Run
+      g.fillRoundRect(cx - 28 + sh * 2, cy - 28, 56, 56, 18, col);
+      g.fillCircle(cx + sh * 2 - 8, cy - 10, 6, C_WHITE);
+      break;
+    case 27: { // Loading / Quet
+      g.drawRoundRect(cx - 34, cy - 20, 68, 40, 10, col);
+      g.drawRoundRect(cx - 33, cy - 19, 66, 38, 9, col);
+      int pos = (f % 10) * 6;
+      g.fillRoundRect(cx - 29 + pos, cy - 15, 10, 30, 3, col);
+      break;
+    }
+    case 28: // Sac pin / Set
+      drawBolt(g, cx, cy, (f % 4 < 2) ? 30 : 25, col);
+      break;
+    case 29: // Thien than
+      g.fillRoundRect(cx - 32, cy - bH / 2, 64, bH, min(20, bH / 2), col);
+      if (bh < 40) {
+        g.fillCircle(cx - 10 * s, cy - 14, 9, C_CYAN);
+        g.fillCircle(cx + 12 * s, cy + 12, 5, C_GOLD);
+      }
+      break;
+    default:
+      (void)h; (void)r;
+      break;
+  }
+  tft.drawRGBBitmap((side == 0) ? EX_L : EX_R, EY, eyeBuf->getBuffer(), EW, EH);
+}
+
+bool hasTopExtra(uint8_t e) {
+  return (e == 3 || e == 4 || e == 5 || e == 6 || e == 10 || e == 12 || e == 13 ||
+          e == 15 || e == 16 || e == 22 || e == 24 || e == 25 || e == 26 || e == 29);
+}
+
+bool hasBotExtra(uint8_t e) {
+  return (e == 1 || e == 2 || e == 3 || e == 4 || e == 5 || e == 6 || e == 7 ||
+          e == 8 || e == 9 || e == 11 || e == 12 || e == 13 || e == 17 || e == 18 ||
+          e == 21 || e == 23 || e == 25 || e == 26 || e == 27 || e == 28);
+}
+
+void drawExtras(uint8_t e, uint16_t col, uint16_t f) {
+  if (hasTopExtra(e)) tft.fillRect(0, 0, 240, 56, C_BG);
+  if (hasBotExtra(e)) tft.fillRect(0, 164, 240, 58, C_BG);
+
+  switch (e) {
+    case 1: // Vui ve blush + mieng cuoi
+      tft.fillRoundRect(18, 170, 34, 14, 7, C_PINK);
+      tft.fillRoundRect(188, 170, 34, 14, 7, C_PINK);
+      tft.fillCircle(120, 174, 18, col);
+      tft.fillCircle(120, 169, 15, C_BG);
+      tft.fillRect(98, 164, 44, 12, C_BG);
+      break;
+    case 2: // Cuoi tit
+      tft.fillRoundRect(18, 170, 34, 14, 7, C_PINK);
+      tft.fillRoundRect(188, 170, 34, 14, 7, C_PINK);
+      tft.fillCircle(120, 180, 19, C_PINK);
+      tft.fillRect(98, 164, 44, 16, C_BG);
+      break;
+    case 3: { // Yeu thuong tim bay
+      int hy = 40 - (f % 6) * 4;
+      drawHeart(tft, 48, hy, 8, C_PINK);
+      drawHeart(tft, 192, 42 - ((f + 3) % 6) * 4, 8, C_HOTPINK);
+      drawHeart(tft, 120, 28 - ((f + 1) % 5) * 4, 6, C_RED);
+      tft.fillRoundRect(20, 172, 30, 12, 6, C_PINK);
+      tft.fillRoundRect(190, 172, 30, 12, 6, C_PINK);
+      break;
+    }
+    case 4: // Hon gio
+      drawHeart(tft, 184, 34 - (f % 5) * 4, 9, C_PINK);
+      tft.setTextSize(3); tft.setTextColor(C_PINK);
+      tft.setCursor(112, 178); tft.print('3');
+      break;
+    case 5: { // Tuc gian
+      int sz = (f % 4 < 2) ? 10 : 13;
+      drawThickLine(tft, 198 - sz, 28 - sz / 2, 198, 28, 3, C_RED);
+      drawThickLine(tft, 198 + sz, 28 - sz / 2, 198, 28, 3, C_RED);
+      drawThickLine(tft, 198 - sz, 28 + sz / 2, 198, 28, 3, C_RED);
+      drawThickLine(tft, 198 + sz, 28 + sz / 2, 198, 28, 3, C_RED);
+      tft.fillCircle(120, 200, 18, C_RED);
+      tft.fillCircle(120, 205, 16, C_BG);
+      tft.fillRect(98, 202, 44, 20, C_BG);
+      break;
+    }
+    case 6: { // Cuong no
+      int sz = (f % 2 == 0) ? 12 : 9;
+      for (int p = 0; p < 2; p++) {
+        int vx = (p == 0) ? 42 : 198;
+        drawThickLine(tft, vx - sz, 28 - sz / 2, vx, 28, 3, C_RED);
+        drawThickLine(tft, vx + sz, 28 - sz / 2, vx, 28, 3, C_RED);
+        drawThickLine(tft, vx - sz, 28 + sz / 2, vx, 28, 3, C_RED);
+        drawThickLine(tft, vx + sz, 28 + sz / 2, vx, 28, 3, C_RED);
+      }
+      tft.fillRect(86, 180, 68, 16, C_WHITE);
+      for (int i = 0; i < 4; i++) tft.drawLine(100 + i * 14, 180, 100 + i * 14, 196, C_BG);
+      break;
+    }
+    case 7: { // Buon ba
+      int ty = 168 + (f % 7) * 6;
+      tft.fillCircle(42, ty, 5, C_CYAN);
+      tft.fillCircle(198, 168 + ((f + 3) % 7) * 6, 5, C_CYAN);
+      tft.fillCircle(120, 202, 16, col);
+      tft.fillCircle(120, 207, 15, C_BG);
+      tft.fillRect(100, 202, 40, 20, C_BG);
+      break;
+    }
+    case 8: { // Khoc rong
+      tft.fillRect(46, 164, 18, 52, C_CYAN);
+      tft.fillRect(176, 164, 18, 52, C_CYAN);
+      int wy = 168 + (f % 4) * 12;
+      tft.fillRect(46, wy, 18, 8, C_WHITE);
+      tft.fillRect(176, wy, 18, 8, C_WHITE);
+      break;
+    }
+    case 9: { // Buon ngu
+      int yr = 6 + (f % 6);
+      tft.fillCircle(120, 188, yr, C_PINK);
+      break;
+    }
+    case 10: { // Ngu say Z z
+      int zy = 38 - (f % 6) * 4;
+      tft.setTextColor(col);
+      tft.setTextSize(2); tft.setCursor(150, zy + 4); tft.print('z');
+      tft.setTextSize(3); tft.setCursor(176, zy - 10); tft.print('Z');
+      break;
+    }
+    case 11: // Nhay mat
+      tft.fillRoundRect(20, 172, 30, 12, 6, C_PINK);
+      tft.fillRoundRect(190, 172, 30, 12, 6, C_PINK);
+      drawThickLine(tft, 108, 188, 134, 180, 4, col);
+      break;
+    case 12: // Ngac nhien !
+      tft.fillRect(115, 6, 10, 30, C_YEL);
+      tft.fillCircle(120, 46, 5, C_YEL);
+      tft.drawCircle(120, 188, 11, C_WHITE);
+      tft.drawCircle(120, 188, 10, C_WHITE);
+      break;
+    case 13: { // So hai
+      int sy = 14 + (f % 6) * 5;
+      tft.fillCircle(206, sy, 6, C_CYAN);
+      tft.fillTriangle(200, sy - 2, 212, sy - 2, 206, sy - 14, C_CYAN);
+      for (int i = 0; i < 6; i++) {
+        drawThickLine(tft, 86 + i * 12, (i % 2 == 0) ? 184 : 194, 98 + i * 12, (i % 2 == 0) ? 194 : 184, 3, col);
+      }
+      break;
+    }
+    case 15: // Boi roi ?
+      tft.setTextSize(5); tft.setTextColor(col);
+      tft.setCursor(108, (f % 4 < 2) ? 8 : 13); tft.print('?');
+      break;
+    case 16: // Chong mat
+      for (int i = 0; i < 4; i++) {
+        int a = (f + i * 2) % 8;
+        int dx = 120 + (int)(cos(a * 0.785) * 34);
+        int dy = 28 + (int)(sin(a * 0.785) * 12);
+        tft.fillCircle(dx, dy, 4, (i % 2 == 0) ? C_YEL : C_GRN);
+      }
+      break;
+    case 17: // Kinh ram
+      tft.fillRect(110, 92, 20, 10, col);
+      drawThickLine(tft, 106, 188, 138, 180, 4, C_WHITE);
+      break;
+    case 18: { // Nhac equalizer
+      uint16_t bc[8] = {C_CYAN, C_GRN, C_YEL, C_ORG, C_PINK, C_PURP, C_GRN, C_CYAN};
+      for (int i = 0; i < 8; i++) {
+        int h = 10 + ((f * 13 + i * 17) % 38);
+        tft.fillRect(26 + i * 24, 216 - h, 16, h, bc[i]);
+      }
+      break;
+    }
+    case 21: // Ngai ngung
+      for (int i = 0; i < 3; i++) {
+        drawThickLine(tft, 24 + i * 10, 186, 30 + i * 10, 172, 3, C_PINK);
+        drawThickLine(tft, 186 + i * 10, 186, 192 + i * 10, 172, 3, C_PINK);
+      }
+      break;
+    case 22: { // Met moi giot mo hoi
+      int sy = 14 + (f % 6) * 5;
+      tft.fillCircle(206, sy, 7, C_CYAN);
+      tft.fillTriangle(199, sy - 2, 213, sy - 2, 206, sy - 16, C_CYAN);
+      break;
+    }
+    case 23: { // Race >>>
+      int off = (f % 4) * 14;
+      for (int i = 0; i < 3; i++) {
+        int cx = 56 + i * 48 + off;
+        if (cx > 206) cx -= 144;
+        drawThickLine(tft, cx - 10, 176, cx + 8, 192, 5, (i == 0) ? C_YEL : C_RED);
+        drawThickLine(tft, cx - 10, 208, cx + 8, 192, 5, (i == 0) ? C_YEL : C_RED);
+      }
+      break;
+    }
+    case 24: { // Suy nghi . . .
+      int stp = f % 4;
+      if (stp >= 1) tft.fillCircle(154, 38, 5, col);
+      if (stp >= 2) tft.fillCircle(178, 28, 7, col);
+      if (stp >= 3) tft.fillCircle(206, 16, 9, col);
+      break;
+    }
+    case 25: // Tinh nghich
+      tft.fillTriangle(40, 52, 60, 16, 76, 52, C_RED);
+      tft.fillTriangle(164, 52, 180, 16, 200, 52, C_RED);
+      drawThickLine(tft, 100, 188, 128, 188, 4, col);
+      drawThickLine(tft, 128, 188, 144, 176, 4, col);
+      break;
+    case 26: { // Lanh tuyet roi + rang lap cap
+      for (int i = 0; i < 5; i++) {
+        int sx = 28 + i * 46;
+        int sy = 6 + ((f * 5 + i * 11) % 42);
+        tft.fillCircle(sx, sy, 3, C_WHITE);
+      }
+      int sh = (f % 2 == 0) ? -2 : 2;
+      tft.fillRect(82 + sh, 178, 76, 18, C_WHITE);
+      for (int i = 1; i < 5; i++) tft.drawLine(82 + sh + i * 15, 178, 82 + sh + i * 15, 196, C_BG);
+      tft.drawLine(82 + sh, 187, 158 + sh, 187, C_BG);
+      break;
+    }
+    case 27: { // Loading bar
+      tft.drawRoundRect(30, 182, 180, 18, 6, col);
+      int bw = 8 + ((f % 15) * 164) / 14;
+      tft.fillRoundRect(34, 186, bw, 10, 4, col);
+      break;
+    }
+    case 28: { // Battery charging
+      tft.drawRoundRect(74, 176, 84, 30, 5, C_WHITE);
+      tft.fillRect(158, 184, 8, 14, C_WHITE);
+      int bars = (f % 5);
+      for (int b = 0; b < bars; b++) {
+        tft.fillRect(80 + b * 19, 182, 14, 18, (bars <= 1) ? C_RED : ((bars == 2) ? C_YEL : C_GRN));
+      }
+      break;
+    }
+    case 29: { // Angel halo
+      int hy = (f % 4 < 2) ? 18 : 22;
+      tft.drawRoundRect(82, hy, 76, 18, 9, C_GOLD);
+      tft.drawRoundRect(83, hy + 1, 74, 16, 8, C_GOLD);
+      tft.drawRoundRect(84, hy + 2, 72, 14, 7, C_YEL);
+      break;
+    }
+    default:
+      break;
+  }
+}
+
 // ==================== MAN HINH CHO MOCHI ====================
 void drawMochiFooter() {
   tft.fillRect(0, 220, 240, 20, C_BG);
@@ -475,25 +1009,30 @@ void drawMochiFooter() {
 
 void renderMochi() {
   if (!eyeBuf || !eyeBuf->getBuffer()) return;
-  if (mochiNeedClear) {
+  if (mochiNeedClear || lastRenderedExpr != mochiExpr) {
     mochiNeedClear = false;
+    lastRenderedExpr = mochiExpr;
     tft.fillScreen(C_BG);
     drawMochiFooter();
   }
-  int m = mochiFrame % 36, gx = 0, bh = 0;
-  if (m == 18 || m == 22) bh = 55;
-  else if (m == 19 || m == 21) bh = 95;
-  else if (m == 20) bh = 100;
-  if (m > 26 && m <= 30) gx = 7;
-  else if (m > 30 && m <= 34) gx = -7;
-
-  int bH = max(8, (76 * (100 - bh)) / 100);
-  uint16_t col = bleConnected ? C_CYAN : C_WHITE;
-  for (int side = 0; side < 2; side++) {
-    eyeBuf->fillScreen(C_BG);
-    eyeBuf->fillRoundRect(48 + gx - 32, 52 - bH / 2, 64, bH, min(20, bH / 2), col);
-    tft.drawRGBBitmap(side == 0 ? EX_L : EX_R, EY, eyeBuf->getBuffer(), EW, EH);
+  uint16_t col = mochiBaseColor(mochiExpr);
+  int gx = 0, gy = 0, bh = 0;
+  // Nhip nhay mat & dao mat tu nhien
+  int m = mochiFrame % 36;
+  if (mochiExpr == 0 || mochiExpr == 11 || mochiExpr == 29) {
+    if (m == 18 || m == 22) bh = 55;
+    else if (m == 19 || m == 21) bh = 95;
+    else if (m == 20) bh = 100;
+    if (mochiExpr == 0) {
+      if (m > 26 && m <= 30) gx = 7;
+      else if (m > 30 && m <= 34) gx = -7;
+    }
+  } else if (mochiExpr == 14) {
+    gx = (mochiFrame % 16 < 8) ? -9 : 9;
   }
+  drawOneEye(0, mochiExpr, col, mochiFrame, gx, gy, bh);
+  drawOneEye(1, mochiExpr, col, mochiFrame, gx, gy, bh);
+  drawExtras(mochiExpr, col, mochiFrame);
   mochiFrame++;
 }
 
@@ -508,6 +1047,29 @@ void parseBleCommand(const String& line) {
     mapDarkTheme = (line[2] != '0');
     saveCfg();
     navForceFull = true;
+    return;
+  }
+  if (line[0] == 'M' && line.length() >= 3 && line[1] == '|') {
+    if (line[2] == 'A' || line[2] == 'a') {
+      mochiAuto = true;
+      lastSwitchMs = millis();
+      saveCfg();
+    } else {
+      int v = line.substring(2).toInt();
+      if (v < 0) v = 0;
+      mochiExpr = (uint8_t)(v % MOCHI_COUNT);
+      mochiAuto = false;
+      lastSwitchMs = millis();
+      saveCfg();
+    }
+    return;
+  }
+  if (line[0] == 'C' && line.length() >= 3 && line[1] == '|') {
+    int v = line.substring(2).toInt();
+    if (v < 0) v = 0;
+    mochiColorIdx = (uint8_t)(v % 9);
+    lastRenderedExpr = 255;
+    saveCfg();
     return;
   }
   if (line[0] == 'N' && line[1] == '|') {
@@ -565,9 +1127,22 @@ void handleButton() {
       rotIdx = (rotIdx + 1) % 4; tft.setRotation(rotIdx); saveCfg();
       if (navCur.active) { navForceFull = true; drawNavHud(); }
       else mochiNeedClear = true;
-    } else {
+    } else if (c == 2) {
       mapDarkTheme = !mapDarkTheme; saveCfg();
       if (navCur.active) { navForceFull = true; drawNavHud(); }
+    } else if (c == 3) {
+      mochiExpr = (mochiExpr + 1) % MOCHI_COUNT;
+      mochiAuto = false;
+      lastSwitchMs = now;
+      saveCfg();
+    } else if (c == 4) {
+      mochiAuto = !mochiAuto;
+      lastSwitchMs = now;
+      saveCfg();
+    } else {
+      mochiColorIdx = (mochiColorIdx + 1) % 9;
+      lastRenderedExpr = 255;
+      saveCfg();
     }
   }
 }
@@ -577,6 +1152,8 @@ void setup() {
   Serial.begin(115200);
   pinMode(BTN_MAIN, INPUT_PULLUP);
   loadCfg();
+  randomSeed(esp_random());
+  lastSwitchMs = millis();
 
   SPI.begin(TFT_SCLK, -1, TFT_MOSI, TFT_CS);
   tft.init(240, 240);
@@ -633,7 +1210,19 @@ void loop() {
   }
 
   if (!navCur.active) {
-    if (bleConnected != prevBleState) drawMochiFooter();
+    if (bleConnected != prevBleState) {
+      drawMochiFooter();
+      if (mochiAuto) {
+        mochiExpr = bleConnected ? 1 : 7;
+        lastSwitchMs = millis();
+      }
+    }
+    if (mochiAuto && (millis() - lastSwitchMs >= MOCHI_AUTO_MS)) {
+      uint8_t next = (uint8_t)random(MOCHI_COUNT);
+      if (next == mochiExpr) next = (next + 1) % MOCHI_COUNT;
+      mochiExpr = next;
+      lastSwitchMs = millis();
+    }
     if (millis() - lastMochiMs >= 110) {
       lastMochiMs = millis();
       renderMochi();

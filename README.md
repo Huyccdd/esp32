@@ -10,7 +10,7 @@ Giải pháp trọn bộ dẫn đường OpenStreetMap + OSRM kết nối trực
   - Định tuyến **OSRM** theo từng ngã rẽ, tự động đếm khoảng cách thực tế qua GPS (`< 25m` tự nhảy ngã rẽ kế tiếp), đo tốc độ `km/h` theo thời gian thực.
   - Nút đổi biển giới hạn tốc độ (`OFF / 40 / 50 / 60 / 80`), nút cảnh báo **Camera**, chế độ **Chạy thử** mô phỏng, giữ sáng màn hình (**Wakelock**) và truyền gói tin BLE 20-byte theo hàng đợi tuần tự.
 - `android/app/src/main/AndroidManifest.xml` & `ios/Runner/Info.plist` — Đã khai báo đầy đủ quyền Bluetooth BLE & GPS chạy nền (`bluetooth-central`, `location`).
-- `firmware/esp32_c3_gnav/esp32_c3_gnav.ino` — Code nạp cho **ESP32-C3 Super Mini** trên Arduino IDE (giao diện HUD chia đôi kiểu G-Navigation + màn hình chờ mắt Mochi).
+- `firmware/esp32_c3_gnav/esp32_c3_gnav.ino` — Code nạp cho **ESP32-C3 Super Mini** trên Arduino IDE (giao diện HUD chia đôi kiểu G-Navigation + màn hình chờ **đầy đủ 30 biểu cảm Mochi**, 9 chế độ màu mắt, tự đổi mỗi 8 giây và phản ứng Vui/Buồn khi nối/ngắt BLE).
 - `web_ble/index.html` — Bản Web Bluetooth dự phòng (chạy không cần cài đặt qua Chrome trên Android hoặc ứng dụng **Bluefy** trên iPhone khi host trên HTTPS / GitHub Pages).
 - `.github/workflows/build.yml` — Tự động biên dịch trên đám mây xuất ra cả 2 file cài đặt:
   - **Android:** `esp32_gnav_android.apk` (`app-release.apk`)
@@ -28,6 +28,9 @@ Giải pháp trọn bộ dẫn đường OpenStreetMap + OSRM kết nối trực
   - Cập nhật HUD: `N|<dir 0..7>|<dist>|<road_ascii>|<spd>|<lim>|<eta>|<dur>|<cam 0/1>\n`
   - Dừng dẫn đường (về mắt Mochi): `S\n`
   - Đổi giao diện Mini-Map: `T|1\n` (Tối) / `T|0\n` (Sáng)
+  - Chọn biểu cảm Mochi (tắt tự đổi): `M|<0..29>\n`
+  - Bật tự động đổi biểu cảm Mochi: `M|A\n`
+  - Đổi màu mắt Mochi (`0` = tự động theo cảm xúc): `C|<0..8>\n`
 
 ---
 
@@ -76,4 +79,12 @@ Vì máy Windows hiện tại chưa cài sẵn Flutter/Android SDK và Apple yê
    - `CS` → GPIO `7` *(đổi `#define TFT_CS -1` nếu màn 7 chân không có CS)*
    - `DC` → GPIO `3`
    - `RES (RST)` → GPIO `10`
-   - `Nút BOOT` (GPIO `9`): Bấm **1 lần** xoay màn hình | Bấm **2 lần** đổi nền Tối/Sáng | Nhấn giữ **0.7 giây** bật/tắt Demo HUD.
+   - `Nút BOOT` (GPIO `9`):
+     - Bấm **1 lần**: Xoay màn hình (lưu Flash)
+     - Bấm **2 lần**: Đổi nền Mini-Map Tối/Sáng (lưu Flash)
+     - Bấm **3 lần**: Biểu cảm Mochi kế tiếp (tắt tự đổi)
+     - Bấm **4 lần**: Bật/tắt tự động đổi biểu cảm Mochi (8s/lần, phản ứng Vui/Buồn khi nối/ngắt BLE)
+     - Bấm **5+ lần**: Màu mắt Mochi kế tiếp (`0` = tự động, `1..8` = Cyan/Trắng/Hồng/Vàng/Đỏ/Xanh lá/Tím/Cam)
+     - Nhấn giữ **0.7 giây**: Bật/tắt Demo HUD (6 bước mẫu)
+5. **Danh sách 30 biểu cảm Mochi (`0..29`):**
+   `0` Binh thuong, `1` Vui ve, `2` Cuoi tit, `3` Yeu, `4` Hon gio, `5` Tuc gian, `6` Cuong no, `7` Buon ba, `8` Khoc rong, `9` Buon ngu, `10` Ngu say, `11` Nhay mat, `12` Ngac nhien, `13` So hai, `14` Nghi ngo, `15` Boi roi, `16` Chong mat, `17` Ngau, `18` Nhac, `19` Me tien, `20` Long lanh, `21` Ngai, `22` Met moi, `23` Race, `24` Suy nghi, `25` Tinh nghich, `26` Lanh, `27` Loading, `28` Sac pin, `29` Thien than.

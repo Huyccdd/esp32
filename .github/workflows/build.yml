@@ -1,0 +1,229 @@
+name: Build ESP32 G-Nav (Android & iOS)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Tai ma nguon
+        uses: actions/checkout@v4
+
+      - name: Cai dat Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Cai dat Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Khoi tao bo khung Android day du neu thieu gradlew
+        run: |
+          if [ ! -f "android/gradlew" ]; then
+            cp pubspec.yaml /tmp/pubspec.yaml.bak
+            cp lib/main.dart /tmp/main.dart.bak
+            if [ -f "test/widget_test.dart" ]; then cp test/widget_test.dart /tmp/widget_test.dart.bak; fi
+            rm -rf android
+            flutter create --platforms=android --org com.esp32 --project-name esp32_gnav .
+            mv /tmp/pubspec.yaml.bak pubspec.yaml
+            mv /tmp/main.dart.bak lib/main.dart
+            if [ -f "/tmp/widget_test.dart.bak" ]; then mv /tmp/widget_test.dart.bak test/widget_test.dart; fi
+          fi
+
+      - name: Tai thu vien Flutter
+        run: flutter pub get
+
+      - name: Cau hinh quyen BLE & GPS trong AndroidManifest.xml
+        run: |
+          python3 - <<'EOF'
+          import os, re
+
+          p = "android/app/src/main/AndroidManifest.xml"
+          txt = open(p, encoding="utf-8").read()
+          if "BLUETOOTH_SCAN" not in txt:
+              perms = (
+                  '    <uses-permission android:name="android.permission.INTERNET" />\n'
+                  '    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />\n'
+                  '    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />\n'
+                  '    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />\n'
+                  '    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />\n'
+                  '    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />\n'
+                  '    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />\n'
+                  '    <uses-permission android:name="android.permission.WAKE_LOCK" />\n'
+              )
+              txt = txt.replace("<application", perms + "    <application", 1)
+          txt = txt.replace('android:label="esp32_gnav"', 'android:label="ESP32 G-Nav"')
+          open(p, "w", encoding="utf-8").write(txt)
+
+          for gp in ("android/app/build.gradle", "android/app/build.gradle.kts"):
+              if os.path.exists(gp):
+                  g = open(gp, encoding="utf-8").read()
+                  g = re.sub(r"minSdkVersion\s+1\d", "minSdkVersion 21", g)
+                  g = re.sub(r"minSdk\s*=\s*1\d", "minSdk = 21", g)
+                  open(gp, "w", encoding="utf-8").write(g)
+          EOF
+
+      - name: Kiem tra ma nguon & Build APK Release
+        run: |
+          flutter analyze --no-fatal-infos --no-fatal-warnings
+          flutter build apk --release
+
+      - name: Xuat file APK vao Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: esp32-gnav-android-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+
+  build-ios:
+    name: Build iOS IPA (Unsigned)
+    runs-on: macos-latest
+    steps:
+      - name: Tai ma nguon
+        uses: actions/checkout@v4
+
+      - name: Cai dat Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Khoi tao bo khung iOS day du neu thieu Xcode project
+        run: |
+          if [ ! -f "ios/Runner.xcodeproj/project.pbxproj" ]; then
+            cp pubspec.yaml /tmp/pubspec.yaml.bak
+            cp lib/main.dart /tmp/main.dart.bak
+            if [ -f "test/widget_test.dart" ]; then cp test/widget_test.dart /tmp/widget_test.dart.bak; fi
+            rm -rf ios
+            flutter create --platforms=ios --org com.esp32 --project-name esp32_gnav .
+            mv /tmp/pubspec.yaml.bak pubspec.yaml
+            mv /tmp/main.dart.bak lib/main.dart
+            if [ -f "/tmp/widget_test.dart.bak" ]; then mv /tmp/widget_test.dart.bak test/widget_test.dart; fi
+          fi
+
+      - name: Tai thu vien Flutter (sinh Podfile)
+        run: flutter pub get
+
+      - name: Cau hinh quyen BLE/GPS trong Info.plist & Deployment Target >= 13.0
+        run: |
+          python3 - <<'EOF'
+          import os, re
+
+          p = "ios/Runner/Info.plist"
+          txt = open(p, encoding="utf-8").read()
+          if "NSBluetoothAlwaysUsageDescription" not in txt:
+              extra = (
+                  "\t<key>NSBluetoothAlwaysUsageDescription</key>\n"
+                  "\t<string>Can Bluetooth de gui chi duong sang man hinh ESP32-C3</string>\n"
+                  "\t<key>NSBluetoothPeripheralUsageDescription</key>\n"
+                  "\t<string>Can Bluetooth de ket noi voi man hinh ESP32-C3</string>\n"
+                  "\t<key>NSLocationWhenInUseUsageDescription</key>\n"
+                  "\t<string>Can GPS de do toc do va chi duong</string>\n"
+                  "\t<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>\n"
+                  "\t<string>Can GPS chay nen de tiep tuc gui chi duong khi tat man hinh</string>\n"
+                  "\t<key>NSLocationAlwaysUsageDescription</key>\n"
+                  "\t<string>Can GPS chay nen de tiep tuc gui chi duong khi tat man hinh</string>\n"
+                  "\t<key>UIBackgroundModes</key>\n"
+                  "\t<array>\n"
+                  "\t\t<string>bluetooth-central</string>\n"
+                  "\t\t<string>location</string>\n"
+                  "\t</array>\n"
+              )
+              idx = txt.rfind("</dict>")
+              if idx != -1:
+                  txt = txt[:idx] + extra + txt[idx:]
+          txt = txt.replace("<string>Esp32 Gnav</string>", "<string>ESP32 G-Nav</string>")
+          open(p, "w", encoding="utf-8").write(txt)
+
+          def bump_ver(match, prefix, suffix):
+              ver = float(match.group(1))
+              return f"{prefix}{'13.0' if ver < 13.0 else match.group(1)}{suffix}"
+
+          pbx = "ios/Runner.xcodeproj/project.pbxproj"
+          if os.path.exists(pbx):
+              t = open(pbx, encoding="utf-8").read()
+              t = re.sub(
+                  r"IPHONEOS_DEPLOYMENT_TARGET = (\d+\.\d+);",
+                  lambda m: bump_ver(m, "IPHONEOS_DEPLOYMENT_TARGET = ", ";"),
+                  t,
+              )
+              open(pbx, "w", encoding="utf-8").write(t)
+
+          pod = "ios/Podfile"
+          if os.path.exists(pod):
+              t = open(pod, encoding="utf-8").read()
+              t = re.sub(
+                  r"#?\s*platform :ios,\s*'(\d+\.\d+)'",
+                  lambda m: bump_ver(m, "platform :ios, '", "'"),
+                  t,
+              )
+              open(pod, "w", encoding="utf-8").write(t)
+          EOF
+
+      - name: Build iOS Release (Unsigned)
+        run: flutter build ios --release --no-codesign
+
+      - name: Dong goi file IPA
+        run: |
+          mkdir -p build/ios/ipa_out/Payload
+          cp -R build/ios/iphoneos/Runner.app build/ios/ipa_out/Payload/
+          cd build/ios/ipa_out
+          zip -qry -9 esp32_gnav_ios_unsigned.ipa Payload
+
+      - name: Xuat file IPA vao Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: esp32-gnav-ios-ipa
+          path: build/ios/ipa_out/esp32_gnav_ios_unsigned.ipa
+
+  publish-release:
+    name: Tao trang tai Release truc tiep (APK + IPA)
+    needs: [ build-android, build-ios ]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Tai ma nguon
+        uses: actions/checkout@v4
+
+      - name: Lay file Android APK
+        uses: actions/download-artifact@v4
+        with:
+          name: esp32-gnav-android-apk
+          path: release_files
+
+      - name: Lay file iOS IPA
+        uses: actions/download-artifact@v4
+        with:
+          name: esp32-gnav-ios-ipa
+          path: release_files
+
+      - name: Dang len GitHub Releases (tai truc tiep tren dien thoai)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp release_files/app-release.apk release_files/esp32_gnav_android.apk
+          cp web_ble/index.html release_files/esp32_gnav_web_ble.html
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest \
+              release_files/esp32_gnav_android.apk \
+              release_files/esp32_gnav_ios_unsigned.ipa \
+              release_files/esp32_gnav_web_ble.html \
+              --clobber
+          else
+            gh release create latest \
+              release_files/esp32_gnav_android.apk \
+              release_files/esp32_gnav_ios_unsigned.ipa \
+              release_files/esp32_gnav_web_ble.html \
+              --title "ESP32 G-Nav (Android APK & iOS IPA)" \
+              --notes "Tai truc tiep esp32_gnav_android.apk cho Android hoac esp32_gnav_ios_unsigned.ipa cho iPhone (cai bang Sideloadly / AltStore)."
+          fi

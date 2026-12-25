@@ -1,0 +1,795 @@
+<!DOCTYPE html>
+<html lang="vi" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>ESP32-C3 G-Nav | Dẫn đường BLE</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      background-color: #0b0f17;
+      color: #f1f5f9;
+      overflow: hidden;
+    }
+
+    .map-dark .leaflet-tile-pane {
+      filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%) saturate(85%);
+    }
+    .map-dark .leaflet-container {
+      background: #0f172a;
+    }
+    .leaflet-control-attribution {
+      font-size: 9px !important;
+      background: rgba(15, 23, 42, 0.7) !important;
+      color: #94a3b8 !important;
+      border-radius: 6px 0 0 0;
+    }
+    .leaflet-control-attribution a { color: #38bdf8 !important; }
+
+    #searchResults::-webkit-scrollbar { width: 4px; }
+    #searchResults::-webkit-scrollbar-thumb { background: #334155; border-radius: 4px; }
+  </style>
+</head>
+<body class="flex flex-col h-screen w-screen overflow-hidden select-none">
+
+  <header class="z-[1000] bg-slate-900/95 backdrop-blur-md border-b border-slate-800 px-3 pt-2.5 pb-2 shadow-lg shrink-0">
+    <div class="flex items-center justify-between gap-2 mb-2">
+      <div class="flex items-center gap-2 min-w-0">
+        <div class="w-8 h-8 rounded-xl bg-blue-600/20 border border-blue-500/40 flex items-center justify-center shrink-0">
+          <svg class="w-5 h-5 text-blue-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 2L4.5 20.29l.71.71L12 18l6.79 3 .71-.71L12 2z" />
+          </svg>
+        </div>
+        <div class="truncate">
+          <h1 class="text-sm font-bold tracking-tight text-white leading-tight">ESP32 G-Nav</h1>
+          <div class="flex items-center gap-1.5 text-[11px] text-slate-400">
+            <span id="bleDot" class="w-2 h-2 rounded-full bg-rose-500 inline-block shrink-0"></span>
+            <span id="bleStatusText" class="truncate">Chưa kết nối BLE</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button id="btnTheme" onclick="toggleTheme()" title="Đổi nền tối/sáng"
+          class="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 border border-slate-700 text-amber-300 transition">
+          <svg id="iconSun" class="w-4 h-4 hidden" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/>
+          </svg>
+          <svg id="iconMoon" class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/>
+          </svg>
+        </button>
+
+        <button id="btnBle" onclick="toggleBleConnection()"
+          class="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 active:scale-95 text-white text-xs font-semibold flex items-center gap-1.5 shadow-md shadow-blue-900/40 transition">
+          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.4">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6.5 6.5l11 11L12 23V1l5.5 5.5-11 11"/>
+          </svg>
+          <span id="btnBleLabel">Kết nối BLE</span>
+        </button>
+      </div>
+    </div>
+
+    <div id="bleWarning" class="hidden mb-2 px-2.5 py-2 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-[11px] leading-snug">
+      Trình duyệt này chưa hỗ trợ <b>Web Bluetooth</b>. Trên <b>iPhone</b> hãy mở trang này bằng ứng dụng <b>Bluefy</b> (qua <b>HTTPS</b>); trên <b>Android</b> dùng <b>Chrome</b>.
+    </div>
+
+    <div class="relative flex items-center gap-1.5">
+      <div class="relative flex-1">
+        <input id="searchInput" type="text" autocomplete="off"
+          placeholder="Tìm điểm đến (hoặc chạm lên bản đồ)..."
+          class="w-full bg-slate-800/90 text-white placeholder-slate-400 text-xs rounded-xl pl-8 pr-8 py-2.5 border border-slate-700 focus:border-blue-500 focus:outline-none" />
+        <svg class="w-4 h-4 text-slate-400 absolute left-2.5 top-2.5 pointer-events-none" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+          <circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/>
+        </svg>
+        <button id="btnClearSearch" onclick="clearSearch()" class="hidden absolute right-2 top-2 p-0.5 text-slate-400 hover:text-white">
+          <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <button onclick="locateMe(true)" title="Lấy vị trí GPS hiện tại"
+        class="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 border border-slate-700 text-cyan-400 shrink-0 transition">
+        <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+          <circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/>
+        </svg>
+      </button>
+
+      <div id="searchResults"
+        class="hidden absolute left-0 right-0 top-11 max-h-52 overflow-y-auto bg-slate-900 border border-slate-700 rounded-xl shadow-2xl z-[1200] divide-y divide-slate-800">
+      </div>
+    </div>
+  </header>
+
+  <main id="mapWrap" class="relative flex-1 w-full map-dark overflow-hidden">
+    <div id="map" class="w-full h-full z-0"></div>
+
+    <div id="toast"
+      class="pointer-events-none opacity-0 transition-opacity duration-300 absolute top-3 left-1/2 -translate-x-1/2 z-[900] px-3.5 py-2 rounded-xl bg-slate-900/95 border border-slate-700 text-xs font-medium text-white shadow-xl max-w-[90%] text-center">
+    </div>
+
+    <div id="routeBadge"
+      class="hidden absolute bottom-2.5 left-2.5 z-[800] px-2.5 py-1 rounded-lg bg-slate-900/90 border border-slate-700 text-[11px] text-slate-200 shadow">
+      Chạm bản đồ để chọn điểm đến
+    </div>
+  </main>
+
+  <section class="z-[1000] bg-slate-950 border-t border-slate-800 px-3 pt-2.5 pb-3 shadow-2xl shrink-0">
+    <div class="grid grid-cols-12 gap-2 items-stretch mb-2.5">
+      <div class="col-span-7 bg-black rounded-2xl border border-slate-800 p-2.5 flex items-center gap-2.5 min-w-0">
+        <div id="hudArrowBox" class="w-12 h-12 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-center shrink-0"></div>
+        <div class="min-w-0 flex-1">
+          <div id="hudDist" class="text-xl font-extrabold text-yellow-400 leading-none tracking-tight truncate">---</div>
+          <div id="hudRoad" class="text-xs font-semibold text-white mt-1 line-clamp-2 leading-snug">Chưa chọn lộ trình</div>
+          <div class="flex items-center gap-1.5 text-[10px] text-slate-400 mt-1">
+            <span id="hudEta">ETA --:--</span>
+            <span>•</span>
+            <span id="hudDur">-- phút</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="col-span-5 bg-slate-900 rounded-2xl border border-slate-800 p-2 flex flex-col justify-between">
+        <div class="flex items-center justify-around gap-1">
+          <button onclick="cycleSpeedLimit()" title="Bấm để đổi biển giới hạn tốc độ"
+            class="w-11 h-11 rounded-full bg-white border-[4px] border-red-600 flex items-center justify-center active:scale-95 transition shadow">
+            <span id="hudLimit" class="text-sm font-extrabold text-slate-950 leading-none">60</span>
+          </button>
+
+          <div id="hudSpeedCircle"
+            class="w-11 h-11 rounded-full bg-blue-600 border-2 border-white/90 flex flex-col items-center justify-center shadow">
+            <span id="hudSpeed" class="text-sm font-extrabold text-white leading-none">0</span>
+            <span class="text-[8px] text-blue-100 leading-none mt-0.5">km/h</span>
+          </div>
+        </div>
+
+        <button id="btnCam" onclick="toggleCameraAlert()"
+          class="mt-1.5 w-full py-1 px-2 rounded-lg bg-slate-800 border border-slate-700 text-[10px] font-semibold text-slate-300 flex items-center justify-center gap-1 active:scale-95 transition">
+          <span id="camDot" class="w-2 h-2 rounded-full bg-slate-500"></span>
+          <span id="camLabel">Camera: TẮT</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-3 gap-2 mb-2">
+      <button id="btnStartGps" onclick="startRealNavigation()"
+        class="py-2.5 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white text-xs font-bold shadow-md shadow-emerald-950/50 transition">
+        Bắt đầu
+      </button>
+      <button id="btnSim" onclick="startSimulation()"
+        class="py-2.5 px-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white text-xs font-bold shadow-md shadow-indigo-950/50 transition">
+        Chạy thử
+      </button>
+      <button id="btnStop" onclick="stopNavigation(true)"
+        class="py-2.5 px-2 rounded-xl bg-rose-600/90 hover:bg-rose-500 active:scale-95 text-white text-xs font-bold shadow-md shadow-rose-950/50 transition">
+        Dừng
+      </button>
+    </div>
+
+    <div class="bg-slate-900/90 border border-slate-800 rounded-xl px-2.5 py-1.5 flex items-center gap-2 overflow-hidden">
+      <span class="text-[10px] font-bold text-cyan-400 shrink-0">BLE TX</span>
+      <code id="bleLog" class="text-[10px] text-slate-300 font-mono truncate">Chưa gửi gói tin nào...</code>
+    </div>
+  </section>
+
+  <script>
+    const BLE_SERVICE_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+    const BLE_RX_CHAR_UUID = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+
+    let bleDevice = null;
+    let bleRxChar = null;
+    let bleConnected = false;
+    const bleWriteQueue = [];
+    let bleWriting = false;
+
+    const DEFAULT_POS = [10.7769, 106.7009];
+    let map, originMarker, destMarker, routeLine;
+    let currentPos = [...DEFAULT_POS];
+    let destPos = null;
+    let routeCoords = [];
+    let routeSteps = [];
+    let currentStepIdx = 0;
+
+    let navMode = 'idle';
+    let gpsWatchId = null;
+    let simTimer = null;
+    let simCoordIdx = 0;
+    let bleResendTimer = null;
+    let wakeLock = null;
+
+    let isDarkTheme = true;
+    const SPEED_LIMITS = [0, 40, 50, 60, 80];
+    let speedLimitIdx = 3; // 60 km/h
+    let cameraAlert = false;
+
+    let hudState = {
+      dir: 0,
+      dist: '---',
+      road: 'Chưa chọn lộ trình',
+      eta: '--:--',
+      dur: '-- phut',
+      spd: 0
+    };
+
+    window.addEventListener('DOMContentLoaded', () => {
+      initMap();
+      renderArrowSvg(0);
+      checkBluetoothSupport();
+      setupSearchInput();
+      locateMe(false);
+    });
+
+    function checkBluetoothSupport() {
+      if (!navigator.bluetooth) {
+        document.getElementById('bleWarning').classList.remove('hidden');
+      }
+    }
+
+    function initMap() {
+      map = L.map('map', { zoomControl: false }).setView(DEFAULT_POS, 15);
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19,
+        attribution: '&copy; OpenStreetMap'
+      }).addTo(map);
+
+      const carIcon = L.divIcon({
+        className: '',
+        html: `<div style="width:18px;height:18px;border-radius:50%;background:#2563eb;border:3px solid #ffffff;box-shadow:0 0 10px rgba(37,99,235,0.9);"></div>`,
+        iconSize: [18, 18],
+        iconAnchor: [9, 9]
+      });
+      originMarker = L.marker(DEFAULT_POS, { icon: carIcon }).addTo(map);
+
+      map.on('click', (e) => {
+        setDestination(e.latlng.lat, e.latlng.lng, `Điểm đã chọn (${e.latlng.lat.toFixed(4)}, ${e.latlng.lng.toFixed(4)})`);
+      });
+    }
+
+    function toggleTheme() {
+      isDarkTheme = !isDarkTheme;
+      const wrap = document.getElementById('mapWrap');
+      wrap.classList.toggle('map-dark', isDarkTheme);
+      document.getElementById('iconMoon').classList.toggle('hidden', !isDarkTheme);
+      document.getElementById('iconSun').classList.toggle('hidden', isDarkTheme);
+      sendBlePacket(isDarkTheme ? 'T|1\n' : 'T|0\n');
+      showToast(isDarkTheme ? 'Đã chuyển nền bản đồ TỐI' : 'Đã chuyển nền bản đồ SÁNG');
+    }
+
+    function locateMe(announce) {
+      if (!navigator.geolocation) {
+        if (announce) showToast('Thiết bị không hỗ trợ GPS, dùng tọa độ TP.HCM.');
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          currentPos = [pos.coords.latitude, pos.coords.longitude];
+          originMarker.setLatLng(currentPos);
+          map.setView(currentPos, 16);
+          if (announce) showToast('Đã cập nhật vị trí GPS hiện tại');
+          if (destPos && navMode === 'idle') fetchOsrmRoute();
+        },
+        () => {
+          if (announce) showToast('Chưa lấy được GPS, đang dùng tọa độ TP.HCM để test');
+        },
+        { enableHighAccuracy: true, timeout: 6000 }
+      );
+    }
+
+    let searchDebounce = null;
+    function setupSearchInput() {
+      const input = document.getElementById('searchInput');
+      const clearBtn = document.getElementById('btnClearSearch');
+      input.addEventListener('input', () => {
+        const q = input.value.trim();
+        clearBtn.classList.toggle('hidden', q.length === 0);
+        clearTimeout(searchDebounce);
+        if (q.length < 2) {
+          hideSearchResults();
+          return;
+        }
+        searchDebounce = setTimeout(() => searchNominatim(q), 450);
+      });
+    }
+
+    async function searchNominatim(query) {
+      const box = document.getElementById('searchResults');
+      try {
+        const url = `https://nominatim.openstreetmap.org/search?format=json&countrycodes=vn&limit=5&q=${encodeURIComponent(query)}`;
+        const res = await fetch(url, { headers: { 'Accept-Language': 'vi' } });
+        const data = await res.json();
+        if (!data || data.length === 0) {
+          box.innerHTML = `<div class="p-3 text-xs text-slate-400 text-center">Không tìm thấy địa điểm phù hợp</div>`;
+          box.classList.remove('hidden');
+          return;
+        }
+        box.innerHTML = data.map((item) => {
+          const shortName = item.display_name.split(',').slice(0, 3).join(', ');
+          return `<button type="button" class="w-full text-left px-3 py-2.5 hover:bg-slate-800 active:bg-slate-700 text-xs text-slate-200 transition"
+            onclick="selectSearchItem(${item.lat}, ${item.lon}, '${shortName.replace(/'/g, "\\'")}')">
+            <div class="font-semibold text-white truncate">${item.display_name.split(',')[0]}</div>
+            <div class="text-[11px] text-slate-400 truncate">${shortName}</div>
+          </button>`;
+        }).join('');
+        box.classList.remove('hidden');
+      } catch (err) {
+        showToast('Lỗi tìm kiếm địa điểm (kiểm tra mạng)');
+      }
+    }
+
+    function selectSearchItem(lat, lng, label) {
+      document.getElementById('searchInput').value = label;
+      document.getElementById('btnClearSearch').classList.remove('hidden');
+      hideSearchResults();
+      setDestination(lat, lng, label);
+    }
+
+    function clearSearch() {
+      document.getElementById('searchInput').value = '';
+      document.getElementById('btnClearSearch').classList.add('hidden');
+      hideSearchResults();
+    }
+
+    function hideSearchResults() {
+      document.getElementById('searchResults').classList.add('hidden');
+    }
+
+    function setDestination(lat, lng, label) {
+      destPos = [lat, lng];
+      if (destMarker) map.removeLayer(destMarker);
+      const pinIcon = L.divIcon({
+        className: '',
+        html: `<div style="width:18px;height:18px;border-radius:50%;background:#ef4444;border:3px solid #ffffff;box-shadow:0 0 10px rgba(239,68,68,0.9);"></div>`,
+        iconSize: [18, 18],
+        iconAnchor: [9, 9]
+      });
+      destMarker = L.marker(destPos, { icon: pinIcon }).addTo(map);
+      showToast(`Đang tìm đường tới: ${label.slice(0, 35)}`);
+      fetchOsrmRoute();
+    }
+
+    async function fetchOsrmRoute() {
+      if (!destPos) return;
+      const [lat1, lng1] = currentPos;
+      const [lat2, lng2] = destPos;
+      const url = `https://router.project-osrm.org/route/v1/driving/${lng1},${lat1};${lng2},${lat2}?overview=full&geometries=geojson&steps=true`;
+
+      try {
+        const res = await fetch(url);
+        const data = await res.json();
+        if (!data.routes || data.routes.length === 0) {
+          showToast('Không tìm thấy tuyến đường OSRM!');
+          return;
+        }
+        const route = data.routes[0];
+        routeCoords = route.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
+        routeSteps = [];
+        for (const leg of route.legs) {
+          for (const st of leg.steps) {
+            routeSteps.push({
+              dir: mapOsrmManeuver(st.maneuver),
+              road: st.name && st.name.trim().length > 0 ? st.name.trim() : defaultRoadLabel(mapOsrmManeuver(st.maneuver)),
+              distance: st.distance,
+              duration: st.duration,
+              location: [st.maneuver.location[1], st.maneuver.location[0]]
+            });
+          }
+        }
+        currentStepIdx = routeSteps.length > 1 ? 1 : 0;
+
+        if (routeLine) map.removeLayer(routeLine);
+        routeLine = L.polyline(routeCoords, {
+          color: '#3b82f6',
+          weight: 6,
+          opacity: 0.92,
+          lineJoin: 'round'
+        }).addTo(map);
+        map.fitBounds(routeLine.getBounds(), { padding: [36, 36] });
+
+        const totalKm = (route.distance / 1000).toFixed(1);
+        const totalMin = Math.max(1, Math.round(route.duration / 60));
+        const badge = document.getElementById('routeBadge');
+        badge.textContent = `Tuyến: ${totalKm} km • ${totalMin} phút (${routeSteps.length} bước)`;
+        badge.classList.remove('hidden');
+
+        updateHudFromPosition(currentPos, 0, route.duration);
+        showToast(`Đã tìm thấy tuyến ${totalKm} km — Bấm Bắt đầu hoặc Chạy thử`);
+      } catch (err) {
+        showToast('Lỗi kết nối máy chủ OSRM!');
+      }
+    }
+
+    function mapOsrmManeuver(m) {
+      const type = (m.type || '').toLowerCase();
+      const mod = (m.modifier || '').toLowerCase();
+      if (type === 'arrive') return 7;
+      if (type === 'roundabout' || type === 'rotary' || type === 'exit roundabout' || type === 'exit rotary') return 6;
+      if (mod === 'uturn') return 5;
+      if (mod === 'slight left') return 1;
+      if (mod === 'slight right') return 2;
+      if (mod === 'left' || mod === 'sharp left') return 3;
+      if (mod === 'right' || mod === 'sharp right') return 4;
+      return 0;
+    }
+
+    function defaultRoadLabel(dir) {
+      const labels = ['Di thang', 'Chech trai', 'Chech phai', 'Re trai', 'Re phai', 'Quay dau', 'Vong xoay', 'Da den noi'];
+      return labels[dir] || 'Di thang';
+    }
+
+    async function requestWakeLock() {
+      try {
+        if ('wakeLock' in navigator) {
+          wakeLock = await navigator.wakeLock.request('screen');
+        }
+      } catch (_) {}
+    }
+
+    function releaseWakeLock() {
+      if (wakeLock) {
+        wakeLock.release().catch(() => {});
+        wakeLock = null;
+      }
+    }
+
+    function startRealNavigation() {
+      if (routeSteps.length === 0) {
+        showToast('Hãy tìm kiếm hoặc chạm lên bản đồ để chọn điểm đến trước!');
+        return;
+      }
+      if (!navigator.geolocation) {
+        showToast('Thiết bị không hỗ trợ GPS, hãy dùng nút Chạy thử.');
+        return;
+      }
+      stopNavigation(false);
+      navMode = 'gps';
+      currentStepIdx = routeSteps.length > 1 ? 1 : 0;
+      requestWakeLock();
+
+      gpsWatchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          currentPos = [pos.coords.latitude, pos.coords.longitude];
+          const spdKmh = pos.coords.speed && pos.coords.speed > 0 ? Math.round(pos.coords.speed * 3.6) : 0;
+          originMarker.setLatLng(currentPos);
+          map.panTo(currentPos, { animate: true });
+          updateHudFromPosition(currentPos, spdKmh, null);
+        },
+        (err) => {
+          showToast('Lỗi GPS: ' + err.message);
+        },
+        { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }
+      );
+
+      startBleResendLoop();
+      showToast('Đang dẫn đường GPS thực tế...');
+    }
+
+    function startSimulation() {
+      if (routeCoords.length < 2 || routeSteps.length === 0) {
+        currentPos = [...DEFAULT_POS];
+        originMarker.setLatLng(currentPos);
+        setDestination(10.7720, 106.7042, 'Phố đi bộ Nguyễn Huệ (Mẫu)');
+        showToast('Đang tạo tuyến mẫu TP.HCM, bấm Chạy thử lại sau 1 giây...');
+        return;
+      }
+      stopNavigation(false);
+      navMode = 'sim';
+      simCoordIdx = 0;
+      currentStepIdx = routeSteps.length > 1 ? 1 : 0;
+      requestWakeLock();
+
+      const stepJump = Math.max(1, Math.floor(routeCoords.length / 45));
+      simTimer = setInterval(() => {
+        if (simCoordIdx >= routeCoords.length - 1) {
+          currentStepIdx = routeSteps.length - 1;
+          updateHudFromPosition(routeCoords[routeCoords.length - 1], 0, 0);
+          sendCurrentHudBle();
+          showToast('Mô phỏng: Đã đến điểm đích!');
+          clearInterval(simTimer);
+          simTimer = null;
+          return;
+        }
+        const pt = routeCoords[simCoordIdx];
+        currentPos = pt;
+        originMarker.setLatLng(pt);
+        map.panTo(pt, { animate: true });
+        const simSpd = 28 + Math.round(Math.sin(simCoordIdx * 0.4) * 12);
+        updateHudFromPosition(pt, simSpd, null);
+        simCoordIdx = Math.min(routeCoords.length - 1, simCoordIdx + stepJump);
+      }, 1000);
+
+      startBleResendLoop();
+      showToast('Đang chạy thử mô phỏng dọc tuyến OSRM');
+    }
+
+    function stopNavigation(sendStopCmd) {
+      navMode = 'idle';
+      if (gpsWatchId !== null) {
+        navigator.geolocation.clearWatch(gpsWatchId);
+        gpsWatchId = null;
+      }
+      if (simTimer) {
+        clearInterval(simTimer);
+        simTimer = null;
+      }
+      if (bleResendTimer) {
+        clearInterval(bleResendTimer);
+        bleResendTimer = null;
+      }
+      releaseWakeLock();
+
+      if (sendStopCmd) {
+        sendBlePacket('S\n');
+        showToast('Đã dừng dẫn đường (gửi lệnh S)');
+      }
+    }
+
+    function startBleResendLoop() {
+      sendCurrentHudBle();
+      if (bleResendTimer) clearInterval(bleResendTimer);
+      bleResendTimer = setInterval(() => {
+        if (navMode !== 'idle') sendCurrentHudBle();
+      }, 1000);
+    }
+
+    function haversineMeters(lat1, lon1, lat2, lon2) {
+      const R = 6371000;
+      const toRad = (d) => (d * Math.PI) / 180;
+      const dLat = toRad(lat2 - lat1);
+      const dLon = toRad(lon2 - lon1);
+      const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+      return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function formatDist(m) {
+      if (m < 1000) return `${Math.max(0, Math.round(m / 10) * 10)} m`;
+      return `${(m / 1000).toFixed(1)} km`;
+    }
+
+    function formatEta(remainSec) {
+      const d = new Date(Date.now() + remainSec * 1000);
+      const hh = String(d.getHours()).padStart(2, '0');
+      const mm = String(d.getMinutes()).padStart(2, '0');
+      return `${hh}:${mm}`;
+    }
+
+    function updateHudFromPosition(pos, spdKmh, overrideTotalSec) {
+      if (routeSteps.length === 0) return;
+
+      while (currentStepIdx < routeSteps.length - 1) {
+        const target = routeSteps[currentStepIdx].location;
+        const distToTurn = haversineMeters(pos[0], pos[1], target[0], target[1]);
+        if (distToTurn < 25) currentStepIdx++;
+        else break;
+      }
+
+      const step = routeSteps[currentStepIdx];
+      const distM = haversineMeters(pos[0], pos[1], step.location[0], step.location[1]);
+
+      let remainSec = overrideTotalSec;
+      if (remainSec === null) {
+        remainSec = distM / Math.max(5, (spdKmh > 5 ? spdKmh : 30) / 3.6);
+        for (let i = currentStepIdx + 1; i < routeSteps.length; i++) {
+          remainSec += routeSteps[i].duration;
+        }
+      }
+      const remainMin = Math.max(0, Math.round(remainSec / 60));
+
+      hudState = {
+        dir: step.dir,
+        dist: step.dir === 7 && distM < 25 ? '0 m' : formatDist(distM),
+        road: step.road,
+        eta: formatEta(remainSec),
+        dur: remainMin === 0 ? 'Den noi' : `${remainMin} phut`,
+        spd: spdKmh
+      };
+      renderHudUI();
+    }
+
+    function renderHudUI() {
+      renderArrowSvg(hudState.dir);
+      document.getElementById('hudDist').textContent = hudState.dist;
+      document.getElementById('hudRoad').textContent = hudState.road;
+      document.getElementById('hudEta').textContent = `ETA ${hudState.eta}`;
+      document.getElementById('hudDur').textContent = hudState.dur.replace('phut', 'phút');
+      document.getElementById('hudSpeed').textContent = hudState.spd;
+
+      const lim = SPEED_LIMITS[speedLimitIdx];
+      document.getElementById('hudLimit').textContent = lim === 0 ? 'OFF' : lim;
+      const spdCircle = document.getElementById('hudSpeedCircle');
+      if (lim > 0 && hudState.spd > lim) {
+        spdCircle.classList.remove('bg-blue-600');
+        spdCircle.classList.add('bg-red-600');
+      } else {
+        spdCircle.classList.remove('bg-red-600');
+        spdCircle.classList.add('bg-blue-600');
+      }
+    }
+
+    function cycleSpeedLimit() {
+      speedLimitIdx = (speedLimitIdx + 1) % SPEED_LIMITS.length;
+      renderHudUI();
+      if (navMode !== 'idle') sendCurrentHudBle();
+    }
+
+    function toggleCameraAlert() {
+      cameraAlert = !cameraAlert;
+      const dot = document.getElementById('camDot');
+      const lbl = document.getElementById('camLabel');
+      const btn = document.getElementById('btnCam');
+      if (cameraAlert) {
+        dot.className = 'w-2 h-2 rounded-full bg-orange-400 animate-pulse';
+        lbl.textContent = 'Camera: BẬT';
+        btn.className = 'mt-1.5 w-full py-1 px-2 rounded-lg bg-orange-500/20 border border-orange-500/60 text-[10px] font-semibold text-orange-200 flex items-center justify-center gap-1 active:scale-95 transition';
+      } else {
+        dot.className = 'w-2 h-2 rounded-full bg-slate-500';
+        lbl.textContent = 'Camera: TẮT';
+        btn.className = 'mt-1.5 w-full py-1 px-2 rounded-lg bg-slate-800 border border-slate-700 text-[10px] font-semibold text-slate-300 flex items-center justify-center gap-1 active:scale-95 transition';
+      }
+      if (navMode !== 'idle') sendCurrentHudBle();
+    }
+
+    function renderArrowSvg(dir) {
+      const box = document.getElementById('hudArrowBox');
+      const paths = {
+        0: '<path d="M12 19V5m0 0l-6 6m6-6l6 6"/>',
+        1: '<path d="M15 19v-6l-6-6m0 0h5m-5 0v5"/>',
+        2: '<path d="M9 19v-6l6-6m0 0h-5m5 0v5"/>',
+        3: '<path d="M16 19v-7a2 2 0 00-2-2H6m0 0l4-4m-4 4l4 4"/>',
+        4: '<path d="M8 19v-7a2 2 0 012-2h8m0 0l-4-4m4 4l-4 4"/>',
+        5: '<path d="M16 19V9a4 4 0 00-8 0v7m0 0l-3-3m3 3l3-3"/>',
+        6: '<circle cx="12" cy="12" r="4"/><path d="M12 19v-3M12 8V4m0 0l-3 3m3-3l3 3"/>',
+        7: '<path d="M12 21s-6-5.5-6-10a6 6 0 1112 0c0 4.5-6 10-6 10z"/><circle cx="12" cy="11" r="2"/>'
+      };
+      const color = dir === 7 ? 'text-rose-400' : 'text-white';
+      box.innerHTML = `<svg class="w-8 h-8 ${color}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">${paths[dir] || paths[0]}</svg>`;
+    }
+
+    function stripVN(str) {
+      if (!str) return '';
+      return str
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/g, 'd')
+        .replace(/Đ/g, 'D')
+        .replace(/[|\r\n]+/g, ' ')
+        .replace(/[^\x20-\x7E]/g, '')
+        .trim();
+    }
+
+    async function toggleBleConnection() {
+      if (bleConnected && bleDevice && bleDevice.gatt.connected) {
+        bleDevice.gatt.disconnect();
+        return;
+      }
+      if (!navigator.bluetooth) {
+        showToast('Trình duyệt không hỗ trợ Web Bluetooth! (iOS dùng Bluefy)');
+        return;
+      }
+      try {
+        updateBleStatus('connecting', 'Đang quét ESP32...');
+        bleDevice = await navigator.bluetooth.requestDevice({
+          filters: [
+            { services: [BLE_SERVICE_UUID] },
+            { namePrefix: 'ESP32' }
+          ],
+          optionalServices: [BLE_SERVICE_UUID]
+        });
+
+        bleDevice.addEventListener('gattserverdisconnected', () => {
+          bleConnected = false;
+          bleRxChar = null;
+          bleWriteQueue.length = 0;
+          bleWriting = false;
+          updateBleStatus('disconnected', 'Đã ngắt kết nối BLE');
+          showToast('Mất kết nối Bluetooth với ESP32');
+        });
+
+        const server = await bleDevice.gatt.connect();
+        const service = await server.getPrimaryService(BLE_SERVICE_UUID);
+        bleRxChar = await service.getCharacteristic(BLE_RX_CHAR_UUID);
+        bleConnected = true;
+
+        updateBleStatus('connected', `Đã nối: ${bleDevice.name || 'ESP32_LCD'}`);
+        showToast('Kết nối Bluetooth ESP32 thành công!');
+        sendBlePacket(isDarkTheme ? 'T|1\n' : 'T|0\n');
+      } catch (err) {
+        bleConnected = false;
+        updateBleStatus('disconnected', 'Chưa kết nối BLE');
+        if (err.name !== 'NotFoundError') {
+          showToast('Lỗi BLE: ' + err.message);
+        }
+      }
+    }
+
+    function updateBleStatus(state, text) {
+      const dot = document.getElementById('bleDot');
+      const txt = document.getElementById('bleStatusText');
+      const btn = document.getElementById('btnBle');
+      const lbl = document.getElementById('btnBleLabel');
+      txt.textContent = text;
+
+      if (state === 'connected') {
+        dot.className = 'w-2 h-2 rounded-full bg-emerald-400 inline-block shrink-0';
+        btn.className = 'px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white text-xs font-semibold flex items-center gap-1.5 transition';
+        lbl.textContent = 'Ngắt BLE';
+      } else if (state === 'connecting') {
+        dot.className = 'w-2 h-2 rounded-full bg-amber-400 animate-pulse inline-block shrink-0';
+        lbl.textContent = 'Đang nối...';
+      } else {
+        dot.className = 'w-2 h-2 rounded-full bg-rose-500 inline-block shrink-0';
+        btn.className = 'px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 active:scale-95 text-white text-xs font-semibold flex items-center gap-1.5 shadow-md shadow-blue-900/40 transition';
+        lbl.textContent = 'Kết nối BLE';
+      }
+    }
+
+    function sendCurrentHudBle() {
+      const roadClean = stripVN(hudState.road).slice(0, 32) || 'Di thang';
+      const distClean = stripVN(hudState.dist);
+      const etaClean = stripVN(hudState.eta);
+      const durClean = stripVN(hudState.dur);
+      const lim = SPEED_LIMITS[speedLimitIdx];
+      const cam = cameraAlert ? 1 : 0;
+      // Khop 100% thu tu voi ESP32-C3 va App Flutter: N|dir|dist|road|spd|lim|eta|dur|cam
+      const pkt = `N|${hudState.dir}|${distClean}|${roadClean}|${hudState.spd}|${lim}|${etaClean}|${durClean}|${cam}\n`;
+      sendBlePacket(pkt);
+    }
+
+    function sendBlePacket(packetStr) {
+      document.getElementById('bleLog').textContent = packetStr.trim();
+      if (!bleConnected || !bleRxChar) return;
+
+      const bytes = new TextEncoder().encode(packetStr);
+      const CHUNK_SIZE = 20;
+      for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
+        bleWriteQueue.push(bytes.slice(i, i + CHUNK_SIZE));
+      }
+      processBleQueue();
+    }
+
+    async function processBleQueue() {
+      if (bleWriting || !bleConnected || !bleRxChar) return;
+      bleWriting = true;
+      try {
+        while (bleWriteQueue.length > 0 && bleConnected && bleRxChar) {
+          const chunk = bleWriteQueue.shift();
+          if (typeof bleRxChar.writeValueWithoutResponse === 'function') {
+            await bleRxChar.writeValueWithoutResponse(chunk);
+          } else {
+            await bleRxChar.writeValue(chunk);
+          }
+        }
+      } catch (err) {
+        bleWriteQueue.length = 0;
+      } finally {
+        bleWriting = false;
+      }
+    }
+
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.remove('opacity-0');
+      el.classList.add('opacity-100');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        el.classList.remove('opacity-100');
+        el.classList.add('opacity-0');
+      }, 2800);
+    }
+  </script>
+</body>
+</html>

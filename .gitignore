@@ -1,0 +1,14 @@
+# Flutter / Dart / Build outputs
+.dart_tool/
+.packages
+.pub-cache/
+.pub/
+build/
+*.iml
+*.ipr
+*.iws
+.idea/
+.DS_Store
+local.properties
+*.keystore
+*.jks
